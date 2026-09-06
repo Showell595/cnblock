@@ -3,7 +3,7 @@
 > 使用 nftables 阻止中国大陆 IP 访问指定服务器端口。
 > 支持 IPv4 / IPv6、TCP / UDP、Docker / 转发流量，并提供自动更新和 systemd 开机恢复。
 
-**Current Version: `1.1.0`**
+**Current Version: `1.1.1`**
 
 ---
 
