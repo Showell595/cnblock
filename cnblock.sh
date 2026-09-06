@@ -3,15 +3,16 @@ set -Eeuo pipefail
 
 # ============================================================
 # CNBlock
-# Block China mainland IPs on selected inbound TCP/UDP ports
+# 中国大陆 IP 入站端口封锁
 #
 # Version: 1.1.1
-# Project: https://github.com/Showell595/cnblock
+# GitHub: https://github.com/Showell595/cnblock
 # ============================================================
 
 readonly CNBLOCK_VERSION="1.1.1"
 
 readonly APP_NAME="cnblock"
+
 readonly INSTALL_DIR="/opt/cnblock"
 readonly DATA_DIR="/opt/cnblock/data"
 
@@ -20,6 +21,7 @@ readonly MANAGER="/usr/local/sbin/cnblock"
 
 readonly STRUCTURE_FILE="${INSTALL_DIR}/structure.nft"
 readonly ELEMENTS_FILE="${INSTALL_DIR}/elements.nft"
+
 readonly APNIC_CACHE="${DATA_DIR}/delegated-apnic-latest"
 readonly LAST_UPDATE="${DATA_DIR}/last-update"
 
@@ -74,7 +76,7 @@ cleanup() {
 trap cleanup EXIT
 
 # ============================================================
-# Basic
+# Root
 # ============================================================
 
 require_root() {
@@ -83,34 +85,13 @@ require_root() {
     fi
 }
 
-check_dependencies() {
-    local missing=()
-
-    command -v nft >/dev/null 2>&1 || missing+=("nftables")
-    command -v curl >/dev/null 2>&1 || missing+=("curl")
-    command -v python3 >/dev/null 2>&1 || missing+=("python3")
-    command -v flock >/dev/null 2>&1 || missing+=("util-linux")
-
-    if [[ "${#missing[@]}" -gt 0 ]]; then
-        info "正在安装依赖: ${missing[*]}"
-
-        apt-get update
-
-        apt-get install -y \
-            nftables \
-            curl \
-            python3 \
-            util-linux
-    fi
-}
+# ============================================================
+# OS
+# ============================================================
 
 check_os() {
-    if [[ ! -f /etc/os-release ]]; then
-        die "找不到 /etc/os-release。"
-    fi
+    [[ -f /etc/os-release ]] || die "找不到 /etc/os-release"
 
-    # 注意：
-    # 不使用 VERSION 变量，避免和 /etc/os-release 中的 VERSION 冲突。
     local os_id=""
     local os_name=""
 
@@ -118,29 +99,81 @@ check_os() {
     os_name="$(. /etc/os-release && printf '%s' "${PRETTY_NAME:-}")"
 
     if [[ "${os_id}" != "debian" ]]; then
-        warn "当前系统不是 Debian，检测到: ${os_name:-unknown}"
-        warn "脚本主要针对 Debian 13 测试。"
+        warn "当前系统不是 Debian。"
+        warn "检测到: ${os_name:-unknown}"
+        warn "CNBlock 主要针对 Debian 13 测试。"
     else
         info "系统: ${os_name}"
     fi
 }
 
 # ============================================================
+# Dependencies
+# ============================================================
+
+check_dependencies() {
+
+    local need_install=0
+
+    command -v nft >/dev/null 2>&1 || need_install=1
+    command -v curl >/dev/null 2>&1 || need_install=1
+    command -v python3 >/dev/null 2>&1 || need_install=1
+    command -v flock >/dev/null 2>&1 || need_install=1
+
+    if [[ "${need_install}" == "1" ]]; then
+
+        info "正在安装依赖..."
+
+        export DEBIAN_FRONTEND=noninteractive
+
+        apt-get update
+
+        apt-get install -y \
+            nftables \
+            curl \
+            ca-certificates \
+            python3 \
+            util-linux
+    fi
+}
+
+# ============================================================
+# Directories
+# ============================================================
+
+prepare_dirs() {
+
+    mkdir -p "${INSTALL_DIR}"
+    mkdir -p "${DATA_DIR}"
+
+    chmod 700 "${INSTALL_DIR}"
+    chmod 700 "${DATA_DIR}"
+}
+
+# ============================================================
 # Config
 # ============================================================
 
-write_default_config() {
-    if [[ ! -f "${CONFIG_FILE}" ]]; then
-        cat > "${CONFIG_FILE}" <<EOF
-# CNBlock configuration
+create_default_config() {
 
+    if [[ ! -f "${CONFIG_FILE}" ]]; then
+
+        cat > "${CONFIG_FILE}" <<EOF
+# ============================================================
+# CNBlock configuration
+# ============================================================
+
+# 1 = enabled
+# 0 = disabled
 ENABLED=1
 
 # Port to protect
 PORT=8888
 
-# Protocol switches
+# Block TCP
 BLOCK_TCP=1
+
+# Block UDP
 BLOCK_UDP=1
 
 # APNIC source
@@ -150,12 +183,14 @@ APNIC_URL="${APNIC_DEFAULT_URL}"
 UPDATE_INTERVAL="24h"
 EOF
 
-        chmod 600 "${CONFIG_FILE}"
     fi
+
+    chmod 600 "${CONFIG_FILE}"
 }
 
 load_config() {
-    write_default_config
+
+    create_default_config
 
     # shellcheck disable=SC1090
     source "${CONFIG_FILE}"
@@ -171,6 +206,7 @@ load_config() {
 }
 
 validate_config() {
+
     if ! [[ "${PORT}" =~ ^[0-9]+$ ]]; then
         die "PORT 必须是数字。"
     fi
@@ -180,23 +216,27 @@ validate_config() {
     fi
 
     if [[ "${ENABLED}" != "0" && "${ENABLED}" != "1" ]]; then
-        die "ENABLED 必须是 0 或 1。"
+        die "ENABLED 必须为 0 或 1。"
     fi
 
     if [[ "${BLOCK_TCP}" != "0" && "${BLOCK_TCP}" != "1" ]]; then
-        die "BLOCK_TCP 必须是 0 或 1。"
+        die "BLOCK_TCP 必须为 0 或 1。"
     fi
 
     if [[ "${BLOCK_UDP}" != "0" && "${BLOCK_UDP}" != "1" ]]; then
-        die "BLOCK_UDP 必须是 0 或 1。"
+        die "BLOCK_UDP 必须为 0 或 1。"
     fi
 }
 
 save_config() {
+
     cat > "${CONFIG_FILE}" <<EOF
+# ============================================================
 # CNBlock configuration
+# ============================================================
 
 ENABLED=${ENABLED}
+
 PORT=${PORT}
 
 BLOCK_TCP=${BLOCK_TCP}
@@ -211,189 +251,20 @@ EOF
 }
 
 # ============================================================
-# Directories
-# ============================================================
-
-prepare_dirs() {
-    mkdir -p "${INSTALL_DIR}"
-    mkdir -p "${DATA_DIR}"
-
-    chmod 700 "${INSTALL_DIR}"
-    chmod 700 "${DATA_DIR}"
-}
-
-# ============================================================
-# APNIC
-# ============================================================
-
-download_apnic() {
-    local tmp_file="${TMP_DIR}/delegated-apnic-latest"
-
-    info "正在下载 APNIC 中国大陆 IP 数据..."
-
-    if ! curl \
-        --fail \
-        --silent \
-        --show-error \
-        --location \
-        --connect-timeout 15 \
-        --max-time 180 \
-        "${APNIC_URL}" \
-        -o "${tmp_file}"; then
-
-        die "APNIC 数据下载失败，保留现有数据。"
-    fi
-
-    if [[ ! -s "${tmp_file}" ]]; then
-        die "APNIC 数据为空，拒绝更新。"
-    fi
-
-    if ! grep -qE '^apnic\|CN\|ipv4\|' "${tmp_file}"; then
-        die "APNIC 数据校验失败：没有发现 CN IPv4 数据。"
-    fi
-
-    mv -f "${tmp_file}" "${APNIC_CACHE}"
-
-    chmod 600 "${APNIC_CACHE}"
-
-    success "APNIC 数据下载完成。"
-}
-
-generate_elements() {
-    local source_file="${APNIC_CACHE}"
-    local output_file="${TMP_DIR}/elements.nft"
-
-    [[ -s "${source_file}" ]] || die "APNIC 缓存不存在。"
-
-    info "正在生成 IPv4 / IPv6 nftables IP Set..."
-
-    python3 - "${source_file}" "${output_file}" <<'PY'
-import ipaddress
-import sys
-
-source = sys.argv[1]
-output = sys.argv[2]
-
-ipv4_networks = []
-ipv6_networks = []
-
-with open(source, "r", encoding="utf-8", errors="ignore") as f:
-    for raw in f:
-        line = raw.strip()
-
-        if not line or line.startswith("#"):
-            continue
-
-        parts = line.split("|")
-
-        if len(parts) < 7:
-            continue
-
-        registry = parts[0]
-        cc = parts[1]
-        addr_type = parts[2]
-        start = parts[3]
-        value = parts[4]
-        status = parts[6]
-
-        if registry != "apnic":
-            continue
-
-        if cc != "CN":
-            continue
-
-        if status not in ("allocated", "assigned"):
-            continue
-
-        try:
-            if addr_type == "ipv4":
-                count = int(value)
-
-                first = ipaddress.IPv4Address(start)
-                last = ipaddress.IPv4Address(int(first) + count - 1)
-
-                ipv4_networks.extend(
-                    ipaddress.summarize_address_range(first, last)
-                )
-
-            elif addr_type == "ipv6":
-                prefix = int(value)
-
-                network = ipaddress.IPv6Network(
-                    f"{start}/{prefix}",
-                    strict=False
-                )
-
-                ipv6_networks.append(network)
-
-        except Exception:
-            continue
-
-# Remove duplicates
-ipv4_networks = sorted(set(ipv4_networks), key=lambda x: (int(x.network_address), x.prefixlen))
-ipv6_networks = sorted(set(ipv6_networks), key=lambda x: (int(x.network_address), x.prefixlen))
-
-if len(ipv4_networks) < 100:
-    raise SystemExit(
-        f"IPv4 network count suspiciously low: {len(ipv4_networks)}"
-    )
-
-if len(ipv6_networks) < 10:
-    print(
-        f"WARNING: IPv6 network count low: {len(ipv6_networks)}",
-        file=sys.stderr
-    )
-
-with open(output, "w", encoding="utf-8") as f:
-    f.write("flush set inet cnblock cn_ipv4\n")
-
-    if ipv4_networks:
-        f.write("add element inet cnblock cn_ipv4 {\n")
-
-        for i, net in enumerate(ipv4_networks):
-            comma = "," if i < len(ipv4_networks) - 1 else ""
-            f.write(f"    {net}{comma}\n")
-
-        f.write("}\n")
-
-    f.write("\n")
-    f.write("flush set inet cnblock cn_ipv6\n")
-
-    if ipv6_networks:
-        f.write("add element inet cnblock cn_ipv6 {\n")
-
-        for i, net in enumerate(ipv6_networks):
-            comma = "," if i < len(ipv6_networks) - 1 else ""
-            f.write(f"    {net}{comma}\n")
-
-        f.write("}\n")
-
-print(f"IPv4 networks: {len(ipv4_networks)}")
-print(f"IPv6 networks: {len(ipv6_networks)}")
-PY
-
-    [[ -s "${output_file}" ]] || die "生成 nftables IP Set 失败。"
-
-    if ! nft -c -f "${output_file}" >/dev/null 2>&1; then
-        die "生成的 nftables IP Set 校验失败。"
-    fi
-
-    mv -f "${output_file}" "${ELEMENTS_FILE}"
-
-    chmod 600 "${ELEMENTS_FILE}"
-
-    success "IP Set 生成完成。"
-}
-
-# ============================================================
-# nftables structure
+# nftables table detection
 # ============================================================
 
 table_exists() {
+
     nft list table inet cnblock >/dev/null 2>&1
 }
 
+# ============================================================
+# Create nftables structure
+# ============================================================
+
 create_structure() {
+
     local file="${TMP_DIR}/structure.nft"
 
     cat > "${file}" <<EOF
@@ -421,39 +292,264 @@ add chain inet cnblock forward {
 EOF
 
     if ! nft -c -f "${file}" >/dev/null 2>&1; then
-        die "nftables 基础结构校验失败。"
+        die "nftables 基础结构检查失败。"
     fi
 
     mv -f "${file}" "${STRUCTURE_FILE}"
+
     chmod 600 "${STRUCTURE_FILE}"
 }
 
 ensure_table() {
+
     if ! table_exists; then
-        info "CNBlock nftables 表不存在，正在创建..."
+
+        info "创建 inet cnblock..."
 
         create_structure
 
         nft -f "${STRUCTURE_FILE}"
 
-        success "CNBlock nftables 表创建完成。"
+        success "inet cnblock 创建完成。"
     fi
 }
 
 # ============================================================
-# Rules
+# APNIC Download
+# ============================================================
+
+download_apnic() {
+
+    local tmp_file="${TMP_DIR}/delegated-apnic-latest"
+
+    info "下载 APNIC 中国大陆 IP 数据..."
+
+    if ! curl \
+        --fail \
+        --silent \
+        --show-error \
+        --location \
+        --retry 3 \
+        --retry-delay 2 \
+        --connect-timeout 15 \
+        --max-time 180 \
+        "${APNIC_URL}" \
+        -o "${tmp_file}"; then
+
+        die "APNIC 数据下载失败。"
+    fi
+
+    if [[ ! -s "${tmp_file}" ]]; then
+        die "APNIC 数据为空，拒绝更新。"
+    fi
+
+    if ! grep -qE '^apnic\|CN\|ipv4\|' "${tmp_file}"; then
+        die "APNIC 数据异常：没有 CN IPv4 数据。"
+    fi
+
+    if ! grep -qE '^apnic\|CN\|ipv6\|' "${tmp_file}"; then
+        warn "没有发现 CN IPv6 数据。"
+    fi
+
+    # 原子替换缓存
+    mv -f "${tmp_file}" "${APNIC_CACHE}"
+
+    chmod 600 "${APNIC_CACHE}"
+
+    success "APNIC 数据下载完成。"
+}
+
+# ============================================================
+# Generate nftables dynamic elements
+# ============================================================
+
+generate_elements() {
+
+    local source="${APNIC_CACHE}"
+    local output="${TMP_DIR}/elements.nft"
+
+    [[ -s "${source}" ]] || die "APNIC 缓存不存在。"
+
+    info "生成中国大陆 IPv4 / IPv6 IP Set..."
+
+    python3 - "${source}" "${output}" <<'PY'
+import ipaddress
+import sys
+
+source = sys.argv[1]
+output = sys.argv[2]
+
+ipv4_networks = set()
+ipv6_networks = set()
+
+with open(source, "r", encoding="utf-8", errors="ignore") as f:
+
+    for raw in f:
+
+        line = raw.strip()
+
+        if not line or line.startswith("#"):
+            continue
+
+        parts = line.split("|")
+
+        if len(parts) < 7:
+            continue
+
+        registry = parts[0]
+        cc = parts[1]
+        addr_type = parts[2]
+        start = parts[3]
+        value = parts[4]
+        status = parts[6]
+
+        if registry != "apnic":
+            continue
+
+        if cc != "CN":
+            continue
+
+        if status not in ("allocated", "assigned"):
+            continue
+
+        try:
+
+            if addr_type == "ipv4":
+
+                count = int(value)
+
+                first = ipaddress.IPv4Address(start)
+
+                last = ipaddress.IPv4Address(
+                    int(first) + count - 1
+                )
+
+                for network in ipaddress.summarize_address_range(
+                    first,
+                    last
+                ):
+                    ipv4_networks.add(str(network))
+
+            elif addr_type == "ipv6":
+
+                prefix = int(value)
+
+                network = ipaddress.IPv6Network(
+                    f"{start}/{prefix}",
+                    strict=False
+                )
+
+                ipv6_networks.add(str(network))
+
+        except Exception:
+            continue
+
+
+ipv4_networks = sorted(
+    ipv4_networks,
+    key=lambda x: (
+        int(ipaddress.ip_network(x).network_address),
+        ipaddress.ip_network(x).prefixlen
+    )
+)
+
+ipv6_networks = sorted(
+    ipv6_networks,
+    key=lambda x: (
+        int(ipaddress.ip_network(x).network_address),
+        ipaddress.ip_network(x).prefixlen
+    )
+)
+
+
+print(f"[CNBlock] IPv4 CIDR: {len(ipv4_networks)}")
+print(f"[CNBlock] IPv6 CIDR: {len(ipv6_networks)}")
+
+
+if len(ipv4_networks) < 100:
+
+    raise SystemExit(
+        f"IPv4 数据异常，仅得到 {len(ipv4_networks)} 个网段。"
+    )
+
+
+with open(output, "w", encoding="utf-8") as f:
+
+    f.write(
+        "flush set inet cnblock cn_ipv4\n"
+    )
+
+    if ipv4_networks:
+
+        f.write(
+            "add element inet cnblock cn_ipv4 {\n"
+        )
+
+        for i, network in enumerate(ipv4_networks):
+
+            comma = "," if i < len(ipv4_networks) - 1 else ""
+
+            f.write(
+                f"    {network}{comma}\n"
+            )
+
+        f.write("}\n")
+
+
+    f.write("\n")
+
+    f.write(
+        "flush set inet cnblock cn_ipv6\n"
+    )
+
+    if ipv6_networks:
+
+        f.write(
+            "add element inet cnblock cn_ipv6 {\n"
+        )
+
+        for i, network in enumerate(ipv6_networks):
+
+            comma = "," if i < len(ipv6_networks) - 1 else ""
+
+            f.write(
+                f"    {network}{comma}\n"
+            )
+
+        f.write("}\n")
+
+PY
+
+    if [[ ! -s "${output}" ]]; then
+        die "IP Set 生成失败。"
+    fi
+
+    # 检查 nft 语法
+    if ! nft -c -f "${output}" >/dev/null 2>&1; then
+        die "生成的 IP Set nftables 语法检查失败。"
+    fi
+
+    mv -f "${output}" "${ELEMENTS_FILE}"
+
+    chmod 600 "${ELEMENTS_FILE}"
+
+    success "IP Set 生成完成。"
+}
+
+# ============================================================
+# Generate rules
 # ============================================================
 
 generate_rules() {
+
     local output="${TMP_DIR}/rules.nft"
 
-    : > "${output}"
-
-    cat >> "${output}" <<EOF
+    cat > "${output}" <<EOF
 flush chain inet cnblock input
 flush chain inet cnblock forward
 EOF
 
+    # TCP
     if [[ "${BLOCK_TCP}" == "1" ]]; then
 
         cat >> "${output}" <<EOF
@@ -466,6 +562,7 @@ EOF
 
     fi
 
+    # UDP
     if [[ "${BLOCK_UDP}" == "1" ]]; then
 
         cat >> "${output}" <<EOF
@@ -479,33 +576,43 @@ EOF
     fi
 
     if ! nft -c -f "${output}" >/dev/null 2>&1; then
-        die "CNBlock nftables 规则校验失败。"
+        die "nftables 规则检查失败。"
     fi
 
     mv -f "${output}" "${TMP_DIR}/rules.validated.nft"
-
-    chmod 600 "${TMP_DIR}/rules.validated.nft"
 }
 
+# ============================================================
+# Reload only CNBlock chains
+# ============================================================
+
 reload_rules() {
+
     load_config
     ensure_table
+
     generate_rules
 
     nft -f "${TMP_DIR}/rules.validated.nft"
 
-    success "规则已重新加载。"
+    success "CNBlock 规则已重新加载。"
 }
 
 # ============================================================
-# Elements
+# Apply IP elements
+#
+# 注意：
+# 这里只 flush set，不删除 table / chain / rule。
+#
+# 因此正常 update 不会重置 DROP counter。
 # ============================================================
 
 apply_elements() {
-    [[ -s "${ELEMENTS_FILE}" ]] || die "没有可用的 IP Set 数据。"
+
+    [[ -s "${ELEMENTS_FILE}" ]] || die "IP Set 文件不存在。"
 
     if ! nft -c -f "${ELEMENTS_FILE}" >/dev/null 2>&1; then
-        die "现有 IP Set 文件校验失败，拒绝应用。"
+        die "IP Set 文件检查失败，拒绝加载。"
     fi
 
     nft -f "${ELEMENTS_FILE}"
@@ -514,10 +621,11 @@ apply_elements() {
 }
 
 # ============================================================
-# Full update
+# Update database
 # ============================================================
 
 update_database() {
+
     require_root
     load_config
     prepare_dirs
@@ -525,7 +633,7 @@ update_database() {
     exec 9>"${LOCK_FILE}"
 
     if ! flock -n 9; then
-        warn "另一个 CNBlock 更新任务正在运行。"
+        warn "已有另一个 CNBlock 更新任务正在运行。"
         return 0
     fi
 
@@ -533,14 +641,15 @@ update_database() {
 
     info "开始更新 CNBlock IP 数据..."
 
-    local old_cache_exists=0
+    local old_cache=0
 
     if [[ -s "${APNIC_CACHE}" ]]; then
-        old_cache_exists=1
+        old_cache=1
     fi
 
     if ! download_apnic; then
-        if [[ "${old_cache_exists}" == "1" ]]; then
+
+        if [[ "${old_cache}" == "1" ]]; then
             warn "APNIC 更新失败，继续使用旧数据。"
             return 0
         fi
@@ -550,11 +659,13 @@ update_database() {
 
     generate_elements
 
-    # 只有到了这里，数据已经通过 nft -c 验证。
-    # 再应用到正在运行的 nftables。
+    # 如果启用，立即加载
     if [[ "${ENABLED}" == "1" ]]; then
+
         ensure_table
+
         apply_elements
+
         reload_rules
     fi
 
@@ -564,41 +675,58 @@ update_database() {
 }
 
 # ============================================================
-# Enable / Disable
+# Enable
 # ============================================================
 
 enable_block() {
+
     require_root
+
     load_config
     prepare_dirs
 
     ENABLED=1
     save_config
 
-    if [[ ! -s "${APNIC_CACHE}" || ! -s "${ELEMENTS_FILE}" ]]; then
-        info "本地没有 IP 数据，先执行首次更新。"
+    if [[ ! -s "${ELEMENTS_FILE}" ]]; then
+
+        info "没有本地 IP Set，执行首次更新。"
+
         update_database
-        return
+
+        return 0
     fi
 
     ensure_table
+
     reload_rules
+
     apply_elements
 
     success "CNBlock 已启用。"
 }
 
+# ============================================================
+# Disable
+# ============================================================
+
 disable_block() {
+
     require_root
+
     load_config
 
     ENABLED=0
     save_config
 
     if table_exists; then
+
         nft delete table inet cnblock
-        success "CNBlock nftables 规则已删除。"
+
+        success "CNBlock nftables 表已删除。"
+
     else
+
         info "CNBlock nftables 表不存在。"
     fi
 
@@ -609,17 +737,35 @@ disable_block() {
 # Status
 # ============================================================
 
-status() {
+show_status() {
+
     load_config
 
     echo
     echo "========================================"
     echo " CNBlock ${CNBLOCK_VERSION}"
     echo "========================================"
-    echo "状态       : $([[ "${ENABLED}" == "1" ]] && echo "已启用" || echo "已关闭")"
+
+    if [[ "${ENABLED}" == "1" ]]; then
+        echo "状态       : 已启用"
+    else
+        echo "状态       : 已关闭"
+    fi
+
     echo "端口       : ${PORT}"
-    echo "TCP        : $([[ "${BLOCK_TCP}" == "1" ]] && echo "ON" || echo "OFF")"
-    echo "UDP        : $([[ "${BLOCK_UDP}" == "1" ]] && echo "ON" || echo "OFF")"
+
+    if [[ "${BLOCK_TCP}" == "1" ]]; then
+        echo "TCP        : ON"
+    else
+        echo "TCP        : OFF"
+    fi
+
+    if [[ "${BLOCK_UDP}" == "1" ]]; then
+        echo "UDP        : ON"
+    else
+        echo "UDP        : OFF"
+    fi
+
     echo "APNIC      : ${APNIC_URL}"
     echo "更新间隔   : ${UPDATE_INTERVAL}"
 
@@ -630,21 +776,21 @@ status() {
     fi
 
     if table_exists; then
-        echo "nftables    : 已加载"
+        echo "nftables    : ACTIVE"
     else
-        echo "nftables    : 未加载"
+        echo "nftables    : INACTIVE"
     fi
 
     if [[ -s "${APNIC_CACHE}" ]]; then
-        echo "APNIC缓存   : 正常"
+        echo "APNIC缓存   : OK"
     else
-        echo "APNIC缓存   : 不存在"
+        echo "APNIC缓存   : MISSING"
     fi
 
     if [[ -s "${ELEMENTS_FILE}" ]]; then
-        echo "IP Set      : 正常"
+        echo "IP Set      : OK"
     else
-        echo "IP Set      : 不存在"
+        echo "IP Set      : MISSING"
     fi
 
     echo "========================================"
@@ -656,10 +802,11 @@ status() {
 # ============================================================
 
 show_rules() {
+
     require_root
 
     if ! table_exists; then
-        echo "CNBlock nftables 表不存在。"
+        echo "CNBlock 当前没有运行。"
         return 0
     fi
 
@@ -671,27 +818,31 @@ show_rules() {
 # ============================================================
 
 show_counters() {
+
     require_root
 
     if ! table_exists; then
-        echo "CNBlock nftables 表不存在。"
+        echo "CNBlock 当前没有运行。"
         return 0
     fi
 
     echo
-    echo "========== CNBlock Counters =========="
+    echo "========== INPUT =========="
     nft -a list chain inet cnblock input
+
     echo
+    echo "========== FORWARD =========="
     nft -a list chain inet cnblock forward
-    echo "======================================"
+
     echo
 }
 
 # ============================================================
-# Port
+# Set port
 # ============================================================
 
 set_port() {
+
     require_root
 
     local new_port="${1:-}"
@@ -705,80 +856,101 @@ set_port() {
     fi
 
     if (( new_port < 1 || new_port > 65535 )); then
-        die "端口必须在 1-65535 之间。"
+        die "端口必须在 1-65535。"
     fi
 
     load_config
 
     PORT="${new_port}"
+
     save_config
 
-    success "端口已设置为 ${PORT}。"
+    success "端口已修改为 ${PORT}。"
 
     if [[ "${ENABLED}" == "1" ]]; then
+
+        # 只重新生成规则
         reload_rules
+
+        # 重新加载现有 IP Set
         apply_elements
     fi
 }
 
 # ============================================================
-# TCP / UDP
+# TCP
 # ============================================================
 
 set_tcp() {
+
     require_root
 
     local value="${1:-}"
 
+    load_config
+
     case "${value}" in
+
         on)
             BLOCK_TCP=1
             ;;
+
         off)
             BLOCK_TCP=0
             ;;
+
         *)
             die "用法: cnblock tcp on|off"
             ;;
     esac
 
-    load_config
-    BLOCK_TCP="${BLOCK_TCP}"
     save_config
 
     success "TCP: ${value}"
 
     if [[ "${ENABLED}" == "1" ]]; then
+
         reload_rules
+
         apply_elements
     fi
 }
 
+# ============================================================
+# UDP
+# ============================================================
+
 set_udp() {
+
     require_root
 
     local value="${1:-}"
 
+    load_config
+
     case "${value}" in
+
         on)
             BLOCK_UDP=1
             ;;
+
         off)
             BLOCK_UDP=0
             ;;
+
         *)
             die "用法: cnblock udp on|off"
             ;;
     esac
 
-    load_config
-    BLOCK_UDP="${BLOCK_UDP}"
     save_config
 
     success "UDP: ${value}"
 
     if [[ "${ENABLED}" == "1" ]]; then
+
         reload_rules
+
         apply_elements
     fi
 }
@@ -788,20 +960,32 @@ set_udp() {
 # ============================================================
 
 reload_all() {
+
     require_root
+
     load_config
 
     if [[ "${ENABLED}" != "1" ]]; then
-        warn "CNBlock 当前为关闭状态。"
+
+        warn "CNBlock 当前处于关闭状态。"
+
+        if table_exists; then
+            nft delete table inet cnblock
+        fi
+
         return 0
     fi
 
     ensure_table
+
     reload_rules
 
     if [[ -s "${ELEMENTS_FILE}" ]]; then
+
         apply_elements
+
     else
+
         update_database
     fi
 
@@ -813,38 +997,47 @@ reload_all() {
 # ============================================================
 
 boot_restore() {
+
     require_root
+
     load_config
     prepare_dirs
 
     if [[ "${ENABLED}" != "1" ]]; then
+
         if table_exists; then
             nft delete table inet cnblock || true
         fi
 
-        info "CNBlock 当前已关闭，不加载规则。"
+        info "CNBlock 当前关闭，不加载规则。"
+
         return 0
     fi
 
     ensure_table
 
     if [[ ! -s "${ELEMENTS_FILE}" ]]; then
+
         warn "没有缓存 IP Set，执行首次更新。"
+
         update_database
+
         return 0
     fi
 
     reload_rules
+
     apply_elements
 
-    success "CNBlock 开机规则恢复完成。"
+    success "CNBlock 开机恢复完成。"
 }
 
 # ============================================================
-# Systemd
+# systemd
 # ============================================================
 
 install_systemd() {
+
     cat > "${SYSTEMD_SERVICE}" <<EOF
 [Unit]
 Description=CNBlock China IP Firewall
@@ -860,6 +1053,7 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 EOF
 
+
     cat > "${UPDATE_SERVICE}" <<EOF
 [Unit]
 Description=CNBlock China IP Database Update
@@ -870,6 +1064,7 @@ Wants=network-online.target
 Type=oneshot
 ExecStart=${MANAGER} update
 EOF
+
 
     cat > "${UPDATE_TIMER}" <<EOF
 [Unit]
@@ -885,74 +1080,176 @@ Persistent=true
 WantedBy=timers.target
 EOF
 
+
     systemctl daemon-reload
 
     systemctl enable cnblock.service >/dev/null 2>&1 || true
+
     systemctl enable --now cnblock-update.timer >/dev/null 2>&1 || true
 
     success "systemd 服务和自动更新定时器已安装。"
 }
 
 # ============================================================
-# Install
+# Resolve current script
+#
+# 关键：
+# 支持：
+#
+#   ./cnblock.sh
+#   bash cnblock.sh
+#   curl ... | bash
+#
+# 不再直接使用：
+#
+#   BASH_SOURCE[0]
+#
+# 从而解决：
+#
+#   bash: BASH_SOURCE[0]: unbound variable
+# ============================================================
+
+resolve_script_source() {
+
+    local source=""
+
+    if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
+
+        if [[ -f "${BASH_SOURCE[0]}" ]]; then
+            source="${BASH_SOURCE[0]}"
+        fi
+    fi
+
+    if [[ -n "${source}" ]]; then
+
+        printf '%s' "${source}"
+
+        return 0
+    fi
+
+    # curl | bash 场景
+    #
+    # 当前脚本来自 stdin，没有可复制的文件。
+    # 从 GitHub 下载当前版本作为安装源。
+    local downloaded
+
+    downloaded="$(mktemp /tmp/cnblock-installer.XXXXXX.sh)"
+
+    if ! curl \
+        --fail \
+        --silent \
+        --show-error \
+        --location \
+        --connect-timeout 15 \
+        --max-time 60 \
+        "https://raw.githubusercontent.com/Showell595/cnblock/main/cnblock.sh" \
+        -o "${downloaded}"; then
+
+        rm -f "${downloaded}"
+
+        die "无法获取 CNBlock 安装文件。"
+    fi
+
+    if ! bash -n "${downloaded}"; then
+
+        rm -f "${downloaded}"
+
+        die "下载的 CNBlock 安装文件语法检查失败。"
+    fi
+
+    printf '%s' "${downloaded}"
+}
+
+# ============================================================
+# Install manager
 # ============================================================
 
 install_manager() {
-    local source="${1:-$0}"
 
-    if [[ ! -f "${source}" ]]; then
-        die "无法找到当前脚本文件。"
-    fi
+    local source="${1:-}"
+
+    [[ -n "${source}" ]] || die "安装源为空。"
+
+    [[ -f "${source}" ]] || die "找不到安装源: ${source}"
 
     install -m 0755 "${source}" "${MANAGER}"
 
-    success "管理程序安装到: ${MANAGER}"
+    success "管理程序安装到:"
+    echo "  ${MANAGER}"
 }
 
+# ============================================================
+# Install
+# ============================================================
+
 install_cnblock() {
+
     require_root
 
     echo
-    echo "========================================"
+    echo "=============================================="
     echo " CNBlock ${CNBLOCK_VERSION}"
-    echo "========================================"
+    echo " 中国大陆 IP 入站端口封锁"
+    echo " Debian / nftables / IPv4 + IPv6"
+    echo "=============================================="
     echo
 
     check_os
+
     check_dependencies
+
     prepare_dirs
-    write_default_config
+
+    create_default_config
+
+    load_config
 
     if [[ -n "${INSTALL_PORT:-}" ]]; then
-        load_config
+
         PORT="${INSTALL_PORT}"
+
+        validate_config
+
         save_config
     fi
 
-    install_manager "${SCRIPT_SOURCE}"
+    # 获取真实脚本文件
+    local source
+
+    source="$(resolve_script_source)"
+
+    install_manager "${source}"
+
+    # 如果 resolve_script_source 下载了临时文件
+    if [[ "${source}" == /tmp/cnblock-installer.* ]]; then
+        rm -f "${source}" || true
+    fi
 
     install_systemd
 
-    info "执行首次 IP 数据更新..."
+    info "开始第一次 APNIC IP 数据更新..."
 
     update_database
 
     load_config
 
     if [[ "${ENABLED}" == "1" ]]; then
+
         enable_block
+
     fi
 
     echo
-    echo "========================================"
+    echo "=============================================="
     echo " CNBlock ${CNBLOCK_VERSION} 安装完成"
-    echo "========================================"
+    echo "=============================================="
     echo
-    echo "当前端口 : ${PORT}"
-    echo "TCP      : $([[ "${BLOCK_TCP}" == "1" ]] && echo "ON" || echo "OFF")"
-    echo "UDP      : $([[ "${BLOCK_UDP}" == "1" ]] && echo "ON" || echo "OFF")"
+    echo "端口 : ${PORT}"
+    echo "TCP  : $([[ "${BLOCK_TCP}" == "1" ]] && echo ON || echo OFF)"
+    echo "UDP  : $([[ "${BLOCK_UDP}" == "1" ]] && echo ON || echo OFF)"
     echo
-    echo "常用命令:"
+    echo "管理命令:"
+    echo
     echo "  cnblock status"
     echo "  cnblock on"
     echo "  cnblock off"
@@ -965,20 +1262,24 @@ install_cnblock() {
     echo "  cnblock reload"
     echo "  cnblock counters"
     echo "  cnblock show"
+    echo "  cnblock update-self"
+    echo "  cnblock uninstall"
     echo
 }
 
 # ============================================================
-# Self update
+# Self Update
 # ============================================================
 
 update_self() {
+
     require_root
 
     local tmp_script
-    tmp_script="$(mktemp /tmp/cnblock-update.XXXXXX.sh)"
 
-    info "正在检查 GitHub 最新版本..."
+    tmp_script="$(mktemp /tmp/cnblock-self-update.XXXXXX.sh)"
+
+    info "下载 GitHub 最新 CNBlock..."
 
     if ! curl \
         --fail \
@@ -991,14 +1292,17 @@ update_self() {
         -o "${tmp_script}"; then
 
         rm -f "${tmp_script}"
+
         die "下载最新版本失败。"
     fi
 
     chmod 700 "${tmp_script}"
 
     if ! bash -n "${tmp_script}"; then
+
         rm -f "${tmp_script}"
-        die "GitHub 最新脚本语法检查失败，拒绝更新。"
+
+        die "最新版本语法检查失败，拒绝更新。"
     fi
 
     local remote_version
@@ -1010,12 +1314,14 @@ update_self() {
     )"
 
     if [[ -z "${remote_version}" ]]; then
+
         rm -f "${tmp_script}"
-        die "无法识别 GitHub 版本号，拒绝更新。"
+
+        die "无法读取 GitHub 版本号。"
     fi
 
-    info "GitHub 版本: ${remote_version}"
     info "当前版本 : ${CNBLOCK_VERSION}"
+    info "远程版本 : ${remote_version}"
 
     install -m 0755 "${tmp_script}" "${MANAGER}"
 
@@ -1023,7 +1329,7 @@ update_self() {
 
     install_systemd
 
-    success "CNBlock 已更新到 ${remote_version}。"
+    success "CNBlock 已更新。"
 }
 
 # ============================================================
@@ -1031,32 +1337,51 @@ update_self() {
 # ============================================================
 
 uninstall_cnblock() {
+
     require_root
 
+    echo
+    echo "=============================================="
+    echo " 卸载 CNBlock"
+    echo "=============================================="
+    echo
+    echo "只会删除 CNBlock 自己的："
+    echo
+    echo "  inet cnblock"
+    echo "  CNBlock systemd"
+    echo "  /opt/cnblock"
+    echo "  /etc/cnblock.conf"
+    echo "  /usr/local/sbin/cnblock"
+    echo
+    echo "不会执行:"
+    echo
+    echo "  nft flush ruleset"
+    echo
+    echo "不会删除其他 nftables 规则。"
+    echo
+
     if [[ "${CNBLOCK_NONINTERACTIVE:-0}" != "1" ]]; then
-        echo
-        echo "这将删除:"
-        echo "  - CNBlock nftables 规则"
-        echo "  - CNBlock systemd 服务"
-        echo "  - CNBlock IP 数据"
-        echo "  - /etc/cnblock.conf"
-        echo "  - /usr/local/sbin/cnblock"
-        echo
 
-        read -r -p "确认卸载 CNBlock? [y/N]: " answer
+        read -r -p "确认卸载 CNBlock？输入 YES: " answer
 
-        case "${answer}" in
-            y|Y|yes|YES)
-                ;;
-            *)
-                echo "已取消。"
-                return 0
-                ;;
-        esac
+        if [[ "${answer}" != "YES" ]]; then
+
+            echo "已取消。"
+
+            return 0
+        fi
     fi
 
     systemctl disable --now cnblock-update.timer >/dev/null 2>&1 || true
+
     systemctl disable --now cnblock.service >/dev/null 2>&1 || true
+
+    if table_exists; then
+
+        nft delete table inet cnblock
+
+        success "inet cnblock 已删除。"
+    fi
 
     rm -f "${UPDATE_TIMER}"
     rm -f "${UPDATE_SERVICE}"
@@ -1064,25 +1389,21 @@ uninstall_cnblock() {
 
     systemctl daemon-reload
 
-    if table_exists; then
-        nft delete table inet cnblock
-        success "CNBlock nftables 表已删除。"
-    fi
-
     rm -rf "${INSTALL_DIR}"
+
     rm -f "${CONFIG_FILE}"
+
     rm -f "${MANAGER}"
 
     success "CNBlock 已完全卸载。"
-    echo
-    echo "注意：其他 nftables 表和规则不会被删除。"
 }
 
 # ============================================================
 # Version
 # ============================================================
 
-version() {
+show_version() {
+
     echo "CNBlock ${CNBLOCK_VERSION}"
 }
 
@@ -1090,80 +1411,71 @@ version() {
 # Help
 # ============================================================
 
-usage() {
+show_help() {
+
     cat <<EOF
 
 CNBlock ${CNBLOCK_VERSION}
 
+中国大陆 IP 入站端口封锁
+
 用法:
+
   cnblock <command>
+
 
 命令:
 
-  on
+  cnblock on
       启用 CNBlock
 
-  off
+  cnblock off
       关闭 CNBlock
 
-  status
-      查看当前配置和运行状态
-
-  port <PORT>
-      设置需要封锁的端口
-
-  tcp on|off
-      开启/关闭 TCP 封锁
-
-  udp on|off
-      开启/关闭 UDP 封锁
-
-  update
-      更新 APNIC 中国大陆 IP 数据
-
-  reload
-      重新加载 CNBlock 规则
-
-  counters
-      查看 DROP 计数器
-
-  show
-      查看完整 nftables 规则
-
-  update-self
-      从 GitHub 更新 CNBlock 本身
-
-  uninstall
-      卸载 CNBlock
-
-  version
-      查看版本
-
-示例:
-
-  cnblock on
-
-  cnblock off
+  cnblock status
+      查看状态
 
   cnblock port 8443
+      修改封锁端口
 
   cnblock tcp on
+      开启 TCP
+
+  cnblock tcp off
+      关闭 TCP
+
+  cnblock udp on
+      开启 UDP
 
   cnblock udp off
+      关闭 UDP
 
   cnblock update
+      更新中国大陆 IP
+
+  cnblock reload
+      重新加载规则
 
   cnblock counters
+      查看 DROP 计数
 
   cnblock show
+      查看完整 nftables 规则
 
   cnblock update-self
+      更新 CNBlock 本身
 
   cnblock uninstall
+      卸载
+
+  cnblock version
+      查看版本
+
 
 安装:
 
   curl -fsSL https://raw.githubusercontent.com/Showell595/cnblock/main/cnblock.sh | bash
+
 
 安装并指定端口:
 
@@ -1173,14 +1485,11 @@ EOF
 }
 
 # ============================================================
-# Argument parsing
+# Main
 # ============================================================
 
-SCRIPT_SOURCE="${BASH_SOURCE[0]}"
-
-INSTALL_PORT=""
-
 main() {
+
     require_root
 
     local command="${1:-}"
@@ -1192,9 +1501,8 @@ main() {
             ;;
 
         --port)
-            if [[ -z "${2:-}" ]]; then
-                die "用法: $0 --port 8443"
-            fi
+
+            [[ -n "${2:-}" ]] || die "用法: --port 8443"
 
             INSTALL_PORT="${2}"
 
@@ -1203,24 +1511,18 @@ main() {
             fi
 
             if (( INSTALL_PORT < 1 || INSTALL_PORT > 65535 )); then
-                die "端口必须在 1-65535 之间。"
+                die "端口必须在 1-65535。"
             fi
 
             install_cnblock
             ;;
 
         --version)
-            version
+            show_version
             ;;
 
         --help|-h)
-            usage
-            ;;
-
-        --upgrade)
-            install_manager "${SCRIPT_SOURCE}"
-            install_systemd
-            success "CNBlock manager 已升级。"
+            show_help
             ;;
 
         on)
@@ -1232,7 +1534,7 @@ main() {
             ;;
 
         status)
-            status
+            show_status
             ;;
 
         port)
@@ -1276,17 +1578,18 @@ main() {
             ;;
 
         version)
-            version
+            show_version
             ;;
 
         help)
-            usage
+            show_help
             ;;
 
         *)
-            usage
+            show_help
             exit 1
             ;;
+
     esac
 }
 
