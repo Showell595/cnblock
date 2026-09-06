@@ -1,108 +1,308 @@
 # CNBlock
 
-<p align="center">
+> 使用 nftables 阻止中国大陆 IP 访问指定服务器端口。
+> 支持 IPv4 / IPv6、TCP / UDP、Docker / 转发流量，并提供自动更新和 systemd 开机恢复。
 
-**基于 nftables 的中国大陆 IP 入站端口封锁工具**
-
-针对 Debian / Linux 服务器，使用 APNIC 分配数据自动获取中国大陆 IPv4 / IPv6 网段，并通过 nftables 对指定端口进行入站封锁。
-
-</p>
+**Current Version: `1.1.0`**
 
 ---
 
 ## ✨ 特性
 
-* 🚀 一键安装
-* 🇨🇳 自动获取中国大陆 IPv4 / IPv6 网段
-* 🧱 基于 nftables 实现
-* 🎯 只封锁指定端口，不影响其他端口
-* 🔄 自动更新中国大陆 IP 段
-* 🔌 支持开启 / 关闭封锁
-* 🔢 支持随时修改封锁端口
-* 🌐 支持 IPv4 + IPv6
-* 🔀 支持 TCP / UDP 独立控制
-* 🐳 支持本机服务和 Docker 转发流量
-* 📊 支持查看封锁计数器
-* 💾 使用 systemd timer 自动更新
-* 🧩 使用独立的 `inet cnblock` nftables 表
-* 🛡️ 不会执行 `nft flush ruleset`，不会主动清除其他 nftables / Docker 规则
-* 🗑️ 支持完整卸载
+* 🇨🇳 自动获取 APNIC 中国大陆 IP 段
+* IPv4 支持
+* IPv6 支持
+* TCP 支持
+* UDP 支持
+* INPUT 流量支持
+* FORWARD 流量支持
+* 支持 Docker / 容器转发场景
+* 只封锁指定端口
+* 不影响其他端口
+* 不影响服务器主动访问外网
+* 不执行 `nft flush ruleset`
+* 不修改其他 nftables 表
+* systemd 开机自动恢复
+* 每 24 小时自动更新 IP 数据
+* 支持手动立即更新
+* 支持 TCP / UDP 独立开关
+* 支持在线自更新
+* 支持查看 DROP counter
+* 支持安全卸载
 
 ---
 
-## 📦 一键安装
+# 📦 安装
 
-> 建议使用 Debian 12 / Debian 13，并使用 root 用户执行。
-
-### curl
+## 默认封锁 8888 端口
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Showell595/cnblock/main/cnblock.sh | bash
 ```
 
-### wget
+或者：
 
 ```bash
 wget -qO- https://raw.githubusercontent.com/Showell595/cnblock/main/cnblock.sh | bash
 ```
 
-安装完成后会自动：
-
-1. 安装 nftables、curl、Python 3 等依赖
-2. 创建 CNBlock 配置
-3. 下载 APNIC IP 数据
-4. 自动生成中国大陆 IPv4 / IPv6 CIDR
-5. 创建 nftables 规则
-6. 创建 `cnblock` 管理命令
-7. 创建 systemd 自动更新任务
-8. 立即启用中国大陆 IP 封锁
-
----
-
-## 🚀 默认配置
-
 默认配置：
 
 ```text
-封锁状态：开启
-封锁端口：8888
+端口：8888
 TCP：开启
 UDP：开启
 IPv4：开启
 IPv6：开启
 ```
 
-也就是说：
+---
 
-```text
-中国大陆 IPv4 → TCP 8888   ❌
-中国大陆 IPv4 → UDP 8888   ❌
-中国大陆 IPv6 → TCP 8888   ❌
-中国大陆 IPv6 → UDP 8888   ❌
+# 🚀 指定端口安装
 
-海外 IPv4 / IPv6 → 8888     ✅
+例如封锁 `8443`：
 
-中国大陆 → 22               ✅
-中国大陆 → 80               ✅
-中国大陆 → 443              ✅
-中国大陆 → 其他端口           ✅
+```bash
+curl -fsSL https://raw.githubusercontent.com/Showell595/cnblock/main/cnblock.sh | bash -s -- --port 8443
 ```
 
-服务器主动访问中国大陆不会受到影响。
+例如你的 Xray / VLESS Reality 使用：
+
+```text
+8443
+```
+
+则可以直接：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Showell595/cnblock/main/cnblock.sh | bash -s -- --port 8443
+```
+
+---
+
+# ⚙️ 工作原理
+
+CNBlock 使用 nftables 创建独立的：
+
+```text
+inet cnblock
+```
+
+结构：
+
+```text
+inet
+└── cnblock
+    ├── cn_ipv4
+    ├── cn_ipv6
+    ├── input
+    │   └── DROP CN → 指定端口
+    │
+    └── forward
+        └── DROP CN → 指定端口
+```
+
+核心逻辑：
+
+```text
+中国大陆 IPv4
+       │
+       ├── 指定 TCP 端口 → DROP
+       │
+       └── 指定 UDP 端口 → DROP
+
+
+中国大陆 IPv6
+       │
+       ├── 指定 TCP 端口 → DROP
+       │
+       └── 指定 UDP 端口 → DROP
+```
+
+其他流量保持正常。
+
+---
+
+# 🔥 只封指定端口
+
+例如：
+
+```bash
+cnblock port 8888
+```
+
+那么：
+
+```text
+CN → TCP 8888    ❌
+CN → UDP 8888    ❌
+
+CN → TCP 22      ✅
+CN → TCP 80      ✅
+CN → TCP 443     ✅
+CN → TCP 8443    ✅
+
+美国 → TCP 8888   ✅
+日本 → TCP 8888   ✅
+香港 → TCP 8888   ✅
+```
+
+CNBlock 不会把整台服务器变成“中国 IP 全封”。
+
+---
+
+# 🌐 不影响服务器出站
+
+CNBlock 只针对：
+
+```text
+INPUT
+FORWARD
+```
+
+不会创建：
+
+```text
+OUTPUT DROP
+```
+
+因此服务器主动访问外部网络不受影响。
+
+例如：
+
+```text
+服务器 → GitHub       ✅
+服务器 → Docker Hub   ✅
+服务器 → APNIC        ✅
+服务器 → Google       ✅
+服务器 → 其他服务器   ✅
+```
+
+---
+
+# 🐳 Docker 支持
+
+CNBlock 同时处理：
+
+```text
+INPUT
+FORWARD
+```
+
+因此对于 Docker 端口映射场景也可以生效。
+
+例如：
+
+```text
+Internet
+   │
+   ▼
+服务器:8888
+   │
+   ▼
+Docker Container:8888
+```
+
+中国大陆 IP：
+
+```text
+CN → 服务器:8888
+          ↓
+       CNBlock
+          ↓
+        DROP
+```
+
+其他地区：
+
+```text
+US / JP / SG / HK
+        ↓
+    服务器:8888
+        ↓
+      Docker
+        ↓
+       服务
+```
+
+---
+
+# 🔄 1.1 最大改进：动态 IP Set
+
+CNBlock 1.1 与早期版本最大的区别，是中国大陆 IP 数据和防火墙规则进行了分离。
+
+规则结构：
+
+```text
+cnblock
+├── cn_ipv4
+├── cn_ipv6
+├── input
+└── forward
+```
+
+每天更新 IP 时：
+
+```text
+旧 IP Set
+   ↓
+flush set
+   ↓
+添加最新 APNIC IP
+```
+
+而不是：
+
+```text
+删除整个 cnblock
+        ↓
+重新创建 table
+        ↓
+重新创建 chain
+        ↓
+重新创建 rule
+```
+
+因此正常执行：
+
+```bash
+cnblock update
+```
+
+时，不需要重新创建 DROP 规则。
+
+---
+
+# 📊 Counter
+
+CNBlock 的 DROP 规则带有 counter。
+
+查看：
+
+```bash
+cnblock counters
+```
+
+示例：
+
+```text
+chain input {
+    ip saddr @cn_ipv4 tcp dport 8888 counter packets 12345 bytes 9876543 drop
+    ip6 saddr @cn_ipv6 tcp dport 8888 counter packets 123 bytes 45678 drop
+}
+```
+
+可以通过 counter 观察：
+
+```text
+是否有中国大陆 IP 命中
+命中了多少数据包
+命中了多少流量
+```
 
 ---
 
 # 🛠️ 管理命令
-
-安装完成后可以直接使用：
-
-```bash
-cnblock
-```
-
-查看帮助。
-
----
 
 ## 查看状态
 
@@ -110,25 +310,9 @@ cnblock
 cnblock status
 ```
 
-示例：
-
-```text
-==========================================
- CNBlock 状态
-==========================================
-
-启用状态 : 1
-封锁端口 : 8888
-TCP      : 1
-UDP      : 1
-
-nftables 表：
-状态     : ACTIVE
-```
-
 ---
 
-## 开启封锁
+## 开启
 
 ```bash
 cnblock on
@@ -136,172 +320,136 @@ cnblock on
 
 ---
 
-## 关闭封锁
+## 关闭
 
 ```bash
 cnblock off
 ```
 
-关闭后不会删除配置和 IP 数据，只会删除 CNBlock 自己的 nftables 表。
+关闭后：
 
-再次执行：
-
-```bash
-cnblock on
+```text
+中国大陆 IP 不再被 CNBlock 拦截
 ```
 
-即可恢复。
+其他 nftables 规则不会被删除。
 
 ---
 
-# 🔢 修改封锁端口
+# 🔌 修改端口
 
-例如把默认的 `8888` 修改为 `8443`：
+例如修改成：
+
+```text
+8443
+```
+
+执行：
 
 ```bash
 cnblock port 8443
 ```
 
-修改后会自动重新生成并加载 nftables 规则。
+查看：
+
+```bash
+cnblock status
+```
+
+---
+
+# TCP
+
+开启 TCP：
+
+```bash
+cnblock tcp on
+```
+
+关闭 TCP：
+
+```bash
+cnblock tcp off
+```
 
 例如：
 
 ```text
-原端口：8888
-新端口：8443
+TCP 8888 → DROP
+UDP 8888 → 正常
 ```
 
-之后：
-
-```text
-中国大陆 → 8443    ❌
-中国大陆 → 8888    ✅
-```
-
----
-
-# 🌐 TCP / UDP 控制
-
-## 开启 TCP 封锁
-
-```bash
-cnblock tcp on
-```
-
-## 关闭 TCP 封锁
-
-```bash
-cnblock tcp off
-```
-
-## 开启 UDP 封锁
-
-```bash
-cnblock udp on
-```
-
-## 关闭 UDP 封锁
-
-```bash
-cnblock udp off
-```
-
-例如只封 TCP：
+可以：
 
 ```bash
 cnblock tcp on
 cnblock udp off
 ```
 
-例如只封 UDP：
+---
+
+# UDP
+
+开启 UDP：
 
 ```bash
-cnblock tcp off
 cnblock udp on
+```
+
+关闭 UDP：
+
+```bash
+cnblock udp off
 ```
 
 ---
 
-# 🔄 更新中国大陆 IP
+# 🔄 手动更新
 
-手动更新：
+立即从 APNIC 获取最新中国大陆 IP：
 
 ```bash
 cnblock update
 ```
 
-CNBlock 会从 APNIC 获取最新分配数据，并重新生成 IPv4 / IPv6 CIDR。
-
-更新过程中会进行基本的数据完整性检查，避免因为数据下载异常导致错误规则被加载。
-
----
-
-# ⏰ 自动更新
-
-安装后会创建：
+更新内容：
 
 ```text
-cnblock-update.service
-cnblock-update.timer
-```
-
-默认：
-
-```text
-开机约 15 分钟后执行
-↓
-之后每 24 小时更新一次
-↓
-随机增加最多 30 分钟延迟
-```
-
-查看定时器：
-
-```bash
-systemctl status cnblock-update.timer
-```
-
-或者：
-
-```bash
-systemctl list-timers | grep cnblock
+APNIC
+ ↓
+IPv4 CIDR
+IPv6 CIDR
+ ↓
+nftables set
 ```
 
 ---
 
-# 📊 查看封锁计数
+# ♻️ 重新加载
 
 ```bash
-cnblock counters
+cnblock reload
 ```
 
-可以查看 nftables 的 `counter`。
-
-例如：
+用于：
 
 ```text
-tcp dport 8888 ip saddr @cn_ipv4 counter packets 1234 bytes 56789 drop
+规则异常
+修改配置
+nftables 重启后
 ```
 
-其中：
-
-```text
-packets
-```
-
-表示匹配并被封锁的数据包数量。
-
-可以用它来判断是否真的有中国大陆 IP 尝试连接指定端口。
+重新加载 CNBlock。
 
 ---
 
-# 🔍 查看 nftables 规则
+# 👀 查看完整 nftables 规则
 
 ```bash
 cnblock show
 ```
 
-底层对应：
+或者：
 
 ```bash
 nft list table inet cnblock
@@ -309,85 +457,75 @@ nft list table inet cnblock
 
 ---
 
-# 🧩 与 Docker / Remnawave / Xray 配合
-
-CNBlock 不需要修改 Xray、Remnawave 或 Docker 配置。
-
-规则同时处理：
-
-```text
-INPUT
-```
-
-以及：
-
-```text
-FORWARD
-```
-
-因此既可以处理：
-
-```text
-Internet
-   ↓
-Debian
-   ↓
-本机服务
-   ↓
-8888
-```
-
-也可以处理：
-
-```text
-Internet
-   ↓
-Debian
-   ↓
-Docker DNAT
-   ↓
-Container:8888
-```
-
-对于 Remnawave / Xray / Docker 环境，可以直接在服务器防火墙层进行封锁。
-
----
-
-# 🛡️ 安全设计
-
-CNBlock 使用独立的 nftables 表：
-
-```text
-table inet cnblock
-```
-
-不会执行：
+# 📈 查看 Counter
 
 ```bash
-nft flush ruleset
+cnblock counters
 ```
-
-因此不会主动清空服务器已有的 nftables 规则。
-
-CNBlock 只管理自己的：
-
-```text
-inet cnblock
-```
-
-关闭时只删除：
-
-```text
-table inet cnblock
-```
-
-不会主动删除其他 Docker、Nginx、SSH 或服务器防火墙规则。
 
 ---
 
-# 📁 文件位置
+# 🕐 自动更新
 
-安装完成后主要文件：
+安装完成后会创建：
+
+```text
+cnblock-update.timer
+```
+
+默认：
+
+```text
+启动后约 15 分钟
+        ↓
+首次自动检查
+        ↓
+每 24 小时
+        ↓
+更新一次 APNIC
+```
+
+查看：
+
+```bash
+systemctl status cnblock-update.timer
+```
+
+查看下一次更新时间：
+
+```bash
+systemctl list-timers cnblock-update.timer
+```
+
+---
+
+# 🔧 systemd
+
+CNBlock 使用：
+
+```text
+cnblock.service
+cnblock-update.service
+cnblock-update.timer
+```
+
+开机时：
+
+```text
+系统启动
+   ↓
+network-online
+   ↓
+CNBlock
+   ↓
+恢复 nftables
+```
+
+---
+
+# 📁 文件结构
+
+安装完成后：
 
 ```text
 /etc/cnblock.conf
@@ -397,33 +535,225 @@ table inet cnblock
 
 ```text
 /opt/cnblock/
+├── data/
+│   └── delegated-apnic-latest
+├── structure.nft
+├── elements.nft
+├── update.sh
+└── last-update
 ```
 
-CNBlock 工作目录。
-
-```text
-/opt/cnblock/update.sh
-```
-
-IP 数据更新程序。
-
-```text
-/opt/cnblock/cnblock.nft
-```
-
-生成的 nftables 规则。
-
-```text
-/opt/cnblock/data/
-```
-
-APNIC 数据文件。
+管理程序：
 
 ```text
 /usr/local/sbin/cnblock
 ```
 
-管理命令。
+---
+
+# ⚙️ 配置文件
+
+配置：
+
+```bash
+cat /etc/cnblock.conf
+```
+
+默认：
+
+```ini
+ENABLED=1
+PORT=8888
+BLOCK_TCP=1
+BLOCK_UDP=1
+
+APNIC_URL="https://ftp.apnic.net/stats/apnic/delegated-apnic-latest"
+
+UPDATE_INTERVAL="24h"
+```
+
+---
+
+# 🔐 安全设计
+
+CNBlock 不执行：
+
+```bash
+nft flush ruleset
+```
+
+因此不会主动清空：
+
+```text
+Docker
+UFW
+其他 nftables
+Remnawave
+Xray
+系统防火墙
+```
+
+CNBlock 只操作：
+
+```text
+inet cnblock
+```
+
+例如：
+
+```text
+inet docker
+inet filter
+inet nat
+inet cnblock
+```
+
+CNBlock 只管理：
+
+```text
+inet cnblock
+```
+
+---
+
+# ⚠️ 注意事项
+
+## 1. 不要手动删除 CNBlock table
+
+不建议直接：
+
+```bash
+nft delete table inet cnblock
+```
+
+如果误删，可以：
+
+```bash
+cnblock reload
+```
+
+恢复。
+
+---
+
+## 2. nftables 重启
+
+如果手动执行：
+
+```bash
+systemctl restart nftables
+```
+
+可能会导致系统 nftables 规则重新加载。
+
+如果 CNBlock 没有自动恢复：
+
+```bash
+cnblock reload
+```
+
+即可。
+
+---
+
+## 3. APNIC 数据
+
+CNBlock 默认使用：
+
+```text
+APNIC delegated-apnic-latest
+```
+
+作为中国大陆 IP 数据来源。
+
+IP 数据会随着 APNIC 数据库变化而更新。
+
+---
+
+# 🧪 推荐测试方法
+
+假设：
+
+```text
+CNBlock Port = 8888
+```
+
+查看：
+
+```bash
+cnblock status
+```
+
+确认：
+
+```text
+启用状态 : 1
+封锁端口 : 8888
+TCP      : 1
+UDP      : 1
+```
+
+然后：
+
+```bash
+cnblock show
+```
+
+确认存在：
+
+```text
+cn_ipv4
+cn_ipv6
+```
+
+以及：
+
+```text
+tcp dport 8888 counter drop
+udp dport 8888 counter drop
+```
+
+最后：
+
+```bash
+cnblock counters
+```
+
+观察命中数量。
+
+---
+
+# 🔄 更新 CNBlock
+
+查看当前版本：
+
+```bash
+cnblock version
+```
+
+从 GitHub 更新：
+
+```bash
+cnblock update-self
+```
+
+更新过程：
+
+```text
+GitHub
+   ↓
+下载最新 cnblock.sh
+   ↓
+bash -n 语法检查
+   ↓
+检查通过
+   ↓
+替换 /usr/local/sbin/cnblock
+   ↓
+重新安装 systemd
+   ↓
+保留现有配置
+```
 
 ---
 
@@ -435,116 +765,152 @@ APNIC 数据文件。
 cnblock uninstall
 ```
 
-程序会要求确认：
+卸载内容：
 
 ```text
-确定卸载？输入 YES:
+inet cnblock
+/etc/cnblock.conf
+/opt/cnblock
+/usr/local/sbin/cnblock
+systemd service
+systemd timer
 ```
 
-输入：
-
-```text
-YES
-```
-
-之后会：
-
-* 停止自动更新
-* 删除 CNBlock nftables 表
-* 删除 systemd service
-* 删除 systemd timer
-* 删除配置
-* 删除工作目录
-* 删除 `cnblock` 命令
-
-不会主动修改其他 nftables / Docker 规则。
+不会主动删除其他 nftables 规则。
 
 ---
 
-# 📋 常用命令速查
+# 🧩 适用场景
 
-| 命令                  | 功能             |
-| ------------------- | -------------- |
-| `cnblock`           | 显示帮助           |
-| `cnblock status`    | 查看状态           |
-| `cnblock on`        | 开启封锁           |
-| `cnblock off`       | 关闭封锁           |
-| `cnblock port 8888` | 修改封锁端口         |
-| `cnblock tcp on`    | 开启 TCP         |
-| `cnblock tcp off`   | 关闭 TCP         |
-| `cnblock udp on`    | 开启 UDP         |
-| `cnblock udp off`   | 关闭 UDP         |
-| `cnblock update`    | 手动更新 IP        |
-| `cnblock reload`    | 重新加载规则         |
-| `cnblock counters`  | 查看封锁计数         |
-| `cnblock show`      | 查看 nftables 规则 |
-| `cnblock uninstall` | 卸载             |
+CNBlock 特别适合：
+
+### Xray / VLESS
+
+例如：
+
+```text
+8443
+```
+
+只希望：
+
+```text
+中国大陆 → 8443 ❌
+海外 → 8443 ✅
+```
 
 ---
 
-# ⚠️ 注意事项
+### Web 服务
 
-### 1. 请确认服务器使用 nftables
+例如：
 
-检查：
+```text
+8888
+```
+
+希望：
+
+```text
+CN → 8888 ❌
+海外 → 8888 ✅
+```
+
+---
+
+### Docker 服务
+
+例如：
+
+```text
+公网
+ ↓
+服务器:8888
+ ↓
+Docker
+```
+
+可以通过 FORWARD 规则阻止中国大陆来源。
+
+---
+
+# 📌 典型部署
+
+例如服务器：
+
+```text
+Debian 13
+        │
+        ├── Docker
+        │
+        ├── Remnawave
+        │
+        ├── Xray
+        │
+        └── CNBlock
+              │
+              └── 8443
+```
+
+执行：
 
 ```bash
-nft --version
+curl -fsSL https://raw.githubusercontent.com/Showell595/cnblock/main/cnblock.sh | bash -s -- --port 8443
 ```
 
-CNBlock 基于 nftables，不适用于仅使用旧版 iptables 的环境。
-
-### 2. 首次安装建议保持 SSH 会话
-
-虽然 CNBlock 不会执行：
-
-```bash
-nft flush ruleset
-```
-
-但防火墙修改仍然属于高风险操作。
-
-建议首次安装时保留当前 SSH 连接。
-
-### 3. CNBlock 是入站封锁
-
-CNBlock 默认只匹配：
+最终：
 
 ```text
-INPUT
-FORWARD
+中国大陆
+   │
+   ▼
+服务器:8443
+   │
+   ▼
+CNBlock
+   │
+   └── DROP
+
+
+海外
+   │
+   ▼
+服务器:8443
+   │
+   ▼
+Xray / 服务
 ```
-
-不会通过 OUTPUT 规则限制服务器主动访问中国大陆。
-
-因此：
-
-```text
-服务器 → 中国大陆
-```
-
-不会因为 CNBlock 被阻断。
-
-### 4. IP 地理位置不是绝对准确
-
-IP 地址归属可能发生变化，CNBlock 使用 APNIC 分配数据生成中国大陆网段，因此实际地理位置判断仍然取决于 IP 注册和路由信息。
 
 ---
 
-# 📜 数据来源
-
-中国大陆 IP 数据来自 APNIC delegated statistics：
-
-```text
-https://ftp.apnic.net/stats/apnic/delegated-apnic-latest
-```
-
-CNBlock 根据其中 `CN` 的 IPv4 / IPv6 分配记录生成 nftables CIDR 集合。
-
----
-
-# 📄 License
+# 📜 License
 
 MIT License
 
-Copyright © 2026 Showell595
+---
+
+# ⭐ GitHub
+
+项目地址：
+
+`https://github.com/Showell595/cnblock`
+
+一键安装：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Showell595/cnblock/main/cnblock.sh | bash
+```
+
+指定端口：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Showell595/cnblock/main/cnblock.sh | bash -s -- --port 8443
+```
+
+---
+
+## CNBlock 1.1
+
+**简单、独立、可控。**
+
+只封锁指定端口的中国大陆来源 IP，不影响其他端口，也不主动限制服务器出站流量。
