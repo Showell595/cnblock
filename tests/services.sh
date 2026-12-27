@@ -72,7 +72,13 @@ echo 'PASS OpenRC uninstall without systemctl'
 
 mkdir -p run/systemd/system
 : > trace
-main install > log
+if (main install 65536) > log 2>&1; then exit 1; fi
+[[ ! -e "$CONFIG_FILE" && ! -e "$MANAGER" ]]
+main install 8443 > log
+grep -Fxq 'PORT=8443' "$CONFIG_FILE"
+main install 8888 >> log
+grep -Fxq 'PORT=8443' "$CONFIG_FILE"
+echo 'PASS initial port validation and upgrade preservation'
 grep -Fxq 'ExecStart=./sbin/cnblock boot' "$SYSTEMD_SERVICE"
 grep -Fxq 'ExecStart=./sbin/cnblock update' "$UPDATE_SERVICE"
 grep -Fxq 'systemctl restart cnblock.service' trace

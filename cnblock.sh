@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-readonly CNBLOCK_VERSION="1.2.0"
+readonly CNBLOCK_VERSION="1.2.1"
 
 readonly INSTALL_DIR="/opt/cnblock"
 readonly DATA_DIR="${INSTALL_DIR}/data"
@@ -799,6 +799,9 @@ resolve_self() {
 
 install_cnblock() {
     require_root
+    local initial_port="${1:-8888}"
+    [[ "${initial_port}" =~ ^[1-9][0-9]{0,4}$ ]] && (( initial_port <= 65535 )) ||
+        die "安装端口必须为 1 到 65535 的十进制整数。"
     check_dependencies
     detect_init
     ensure_dirs
@@ -828,7 +831,7 @@ install_cnblock() {
     if [[ ! -f "${CONFIG_FILE}" ]]; then
         cat > "${CONFIG_FILE}" <<EOF
 ENABLED=1
-PORT=8888
+PORT=${initial_port}
 BLOCK_TCP=1
 BLOCK_UDP=1
 APNIC_URL="${APNIC_DEFAULT_URL}"
@@ -961,6 +964,7 @@ usage() {
 CNBlock ${CNBLOCK_VERSION}
 
 用法：
+  cnblock install [首次安装端口]
   cnblock boot
   cnblock on
   cnblock off
@@ -983,7 +987,7 @@ main() {
 
     case "${cmd}" in
         install)
-            install_cnblock
+            install_cnblock "${2:-8888}"
             ;;
 
         boot)

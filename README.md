@@ -1,5 +1,26 @@
 # CNBlock
 
+## 一键安装、升级、卸载
+
+在 Debian 12 / 13 或 Alpine Linux 的 root 终端复制这一行。自动使用 curl 或 wget 打开菜单。
+
+```sh
+u=https://raw.githubusercontent.com/Showell595/cnblock/main/install.sh; (s=$(curl -fsSL "$u" 2>/dev/null) || s=$(wget -qO- "$u") || exit 1; sh -c "$s")
+```
+
+| 选项 | 操作 |
+| --- | --- |
+| `1` 安装 | 自动安装依赖，设置 TCP 和 UDP 封锁端口，回车默认 `8888`，注册开机恢复服务 |
+| `2` 升级 | 备份程序和配置到 `/root/cnblock-backup.*`，保留开关、端口和缓存，更新程序并重新加载服务 |
+| `3` 卸载 | 输入 `YES` 确认后删除 CNBlock 的规则、配置、缓存、服务和程序，保留系统依赖和升级备份 |
+| `0` 退出 | 不做更改 |
+
+**不要选择 SSH 或管理面板端口。** 升级会重建规则并重置计数器。安装或升级后用 `cnblock status` 查看配置，用 `cnblock counters` 核对规则。
+
+也可以先[查看菜单脚本](install.sh)，下载后运行 `sh install.sh`。下方保留手动安装和排查说明。
+
+---
+
 **CNBlock** 使用 nftables 限制来自中国大陆 IP 的入站端口访问，支持 Debian（systemd）和 Alpine Linux（OpenRC）。
 
 它使用 **APNIC 官方 delegated 数据**自动获取中国大陆 IPv4 / IPv6 地址段，并通过 nftables Set 对指定端口进行入站封锁。
@@ -197,7 +218,7 @@ inet cnblock
 
 ---
 
-# 📦 安装
+# 📦 手动安装
 
 请以 root 运行。首次安装默认开启 TCP 和 UDP，端口为 `8888`。如果 SSH 或管理面板正在使用该端口，请先设置其他端口，避免被拦截。重新安装保留现有 `/etc/cnblock.conf` 和 APNIC 缓存。
 
@@ -299,7 +320,7 @@ cnblock status
 
 ```text
 ==============================================
- CNBlock 1.2.0
+ CNBlock 1.2.1
 ==============================================
  配置开关   : ON
  封锁端口   : 8888
@@ -1255,7 +1276,7 @@ cnblock version
 应该显示：
 
 ```text
-CNBlock 1.2.0
+CNBlock 1.2.1
 ```
 
 ---
@@ -1447,7 +1468,7 @@ GitHub：
 当前版本：
 
 ```text
-1.2.0
+1.2.1
 ```
 
 CNBlock 是一个轻量级、独立、面向 nftables 的中国大陆 IP 入站端口封锁工具。
