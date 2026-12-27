@@ -1,13 +1,13 @@
 # CNBlock
 
-**CNBlock** 是一个面向 Debian Linux + nftables 的中国大陆 IP 入站端口封锁工具。
+**CNBlock** 使用 nftables 限制来自中国大陆 IP 的入站端口访问，支持 Debian（systemd）和 Alpine Linux（OpenRC）。
 
 它使用 **APNIC 官方 delegated 数据**自动获取中国大陆 IPv4 / IPv6 地址段，并通过 nftables Set 对指定端口进行入站封锁。
 
 CNBlock 适合用于：
 
 * VPS / 云服务器
-* Debian 13
+* Debian 12 / 13、Alpine Linux
 * Docker / Docker Compose
 * Xray / VLESS / Reality
 * Remnawave / RemnaNode
@@ -199,10 +199,34 @@ inet cnblock
 
 # 📦 安装
 
-## 一键安装
+请以 root 运行。首次安装默认开启 TCP 和 UDP，端口为 `8888`。如果 SSH 或管理面板正在使用该端口，请先设置其他端口，避免被拦截。重新安装保留现有 `/etc/cnblock.conf` 和 APNIC 缓存。
+
+## 安装依赖
+
+Alpine Linux（OpenRC，脚本需要 Bash，不能用 ash 直接执行）
+
+```sh
+apk add --no-cache bash ca-certificates curl python3 nftables flock
+```
+
+Debian 12 / 13（systemd）
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/Showell595/cnblock/main/cnblock.sh?$(date +%s)" | bash
+apt-get update
+apt-get install -y bash ca-certificates curl python3 nftables util-linux
+```
+
+## 安装或重新生成服务文件
+
+```bash
+(
+    set -e
+    script=$(mktemp /tmp/cnblock-install.XXXXXX)
+    trap 'rm -f "$script"' EXIT
+    curl -fsSL "https://raw.githubusercontent.com/Showell595/cnblock/main/cnblock.sh?$(date +%s)" -o "$script"
+    bash -n "$script"
+    bash "$script" install
+)
 ```
 
 安装程序会自动：
@@ -218,9 +242,9 @@ curl -fsSL "https://raw.githubusercontent.com/Showell595/cnblock/main/cnblock.sh
 9. 生成 IPv4 / IPv6 Set
 10. 验证 nftables 语法
 11. 应用 IP Set
-12. 创建 systemd 服务
-13. 创建自动更新 Timer
-14. 设置开机恢复
+12. 注册 OpenRC 或 systemd 开机服务
+13. 创建 Alpine 每日任务或 systemd 定时器
+14. 启动服务并检查恢复结果
 
 管理程序：
 
@@ -275,9 +299,9 @@ cnblock status
 
 ```text
 ==============================================
- CNBlock 1.1.2
+ CNBlock 1.2.0
 ==============================================
- 状态       : ON
+ 配置开关   : ON
  封锁端口   : 8888
  TCP        : ON
  UDP        : ON
@@ -551,6 +575,24 @@ FORWARD
 
 # 🕐 自动更新
 
+## Alpine Linux
+
+安装程序创建 `/etc/periodic/daily/cnblock`，由 Alpine 默认的 root 定时任务每天运行一次。它只更新 IP 集合，不重建规则。安装程序不会擅自启用系统的其他定时任务。
+
+```sh
+rc-service crond status
+run-parts --test /etc/periodic/daily
+```
+
+使用默认 BusyBox crond 且尚未启用时，执行以下命令。若已使用其他调度器，每天调用一次 `/usr/local/sbin/cnblock update` 即可。
+
+```sh
+rc-update add crond default
+rc-service crond start
+```
+
+## Debian
+
 安装后会创建：
 
 ```text
@@ -573,7 +615,7 @@ systemctl list-timers | grep cnblock
 
 ---
 
-## 自动更新时间
+### Debian 自动更新时间
 
 默认：
 
@@ -595,17 +637,54 @@ RandomizedDelaySec=30min
 
 避免所有服务器在完全相同的时间同时访问 APNIC。
 
-Timer 使用：
-
-```text
-Persistent=true
-```
-
-因此如果服务器在计划更新时间时处于关机状态，重新启动后 systemd 会执行更新。
+开机恢复由独立的 `cnblock.service` 执行。更新定时器只刷新 IP 集合，不负责重建 DROP 规则。
 
 ---
 
 # 🚀 开机恢复
+
+v1.2.0 包含 v1.1.2 缺少 `boot` 命令入口的修复。两种系统都通过 `cnblock boot` 按保存的开关恢复规则。
+
+## Alpine Linux（OpenRC）
+
+安装时把 `/etc/init.d/cnblock` 加入 default 运行级别。服务在启动时执行一次恢复，不常驻。它在已启用的 nftables 服务之后运行。无需为 CNBlock 额外启用 nftables 服务。
+
+```sh
+rc-update show default | grep cnblock
+rc-service cnblock status
+rc-service cnblock restart
+cnblock counters
+```
+
+`restart` 会重建规则并重置计数器。用 `cnblock off` 关闭封锁，单独停止 OpenRC 服务不会清空规则。
+
+## Debian 从 v1.1.2 升级
+
+先确认 `/etc/cnblock.conf` 的 `PORT` 没有指向你正在使用的 SSH 管理端口。以下步骤适用于已安装原版服务的机器，在修复版 `cnblock.sh` 所在目录以 root 执行。保留现有配置和缓存，重新加载规则会重置计数器。
+
+```bash
+(
+    set -e
+    bash -n ./cnblock.sh
+    systemctl cat cnblock.service | grep -Fx 'ExecStart=/usr/local/sbin/cnblock boot'
+    backup=$(mktemp -d /root/cnblock-backup.XXXXXX)
+    cp -a /usr/local/sbin/cnblock /etc/cnblock.conf "$backup/"
+    echo "备份目录 $backup"
+    install -m 0755 ./cnblock.sh /usr/local/sbin/cnblock
+    systemctl enable cnblock.service
+    systemctl restart cnblock.service
+    systemctl is-active cnblock.service
+    journalctl -b -u cnblock.service -n 20 --no-pager
+)
+```
+
+如需回退脚本，从备份目录将 `cnblock` 复制回 `/usr/local/sbin/cnblock`。旧版仍有开机恢复缺陷。
+
+## 恢复逻辑
+
+`cnblock boot` 遵循配置开关。之前执行过 `cnblock off` 的机器重启后仍关闭。开启时优先恢复本地缓存，缓存缺失或验证失败才尝试下载。恢复失败会返回非零退出码，网络恢复后在 Debian 上用 `systemctl restart cnblock.service`，在 Alpine 上用 `rc-service cnblock restart` 重试。
+
+`cnblock status` 显示配置开关。验证实际效果时，请检查 `cnblock counters` 中两条链的规则，以及 `nft list set inet cnblock cn_ipv4` 和 `nft list set inet cnblock cn_ipv6` 中的地址元素。计数器为零只代表尚未记录到匹配的流量。
 
 systemd 服务：
 
@@ -974,7 +1053,8 @@ cnblock update-self
 2. Bash 语法检查
 3. 提取版本号
 4. 替换 `/usr/local/sbin/cnblock`
-5. 重新加载 systemd
+
+`update-self` 只替换脚本。迁移到新的服务管理器或修复缺失的服务文件时，请重新运行安装命令。
 
 ---
 
@@ -993,8 +1073,7 @@ inet cnblock
 以及 CNBlock 自己的：
 
 ```text
-systemd service
-systemd timer
+OpenRC 服务和每日任务，或 systemd 服务和定时器
 配置
 数据
 管理程序
@@ -1030,7 +1109,15 @@ cnblock show
 cnblock counters
 ```
 
-检查 systemd：
+Alpine 检查服务和定时任务：
+
+```sh
+rc-service cnblock status
+rc-service crond status
+run-parts --test /etc/periodic/daily
+```
+
+Debian 检查 systemd：
 
 ```bash
 systemctl status cnblock.service
@@ -1060,11 +1147,13 @@ systemd 更新：
 journalctl -u cnblock-update.service
 ```
 
-开机恢复：
+Debian 开机恢复：
 
 ```bash
 journalctl -u cnblock.service
 ```
+
+Alpine 可运行 `rc-service cnblock restart` 查看本次恢复输出。若启用了 OpenRC 启动日志，可同时检查 `/var/log/rc.log`。
 
 ---
 
@@ -1135,6 +1224,8 @@ CNBlock 在更新失败时会保留原来的有效 IP 数据。
 
 ## 2. nftables 未安装
 
+Alpine 缺少 nftables、Python 3 或 flock 时，请按上面的 Alpine 依赖命令安装。
+
 Debian：
 
 ```bash
@@ -1164,7 +1255,7 @@ cnblock version
 应该显示：
 
 ```text
-CNBlock 1.1.2
+CNBlock 1.2.0
 ```
 
 ---
@@ -1174,6 +1265,7 @@ CNBlock 1.1.2
 | 命令                    | 功能          |
 | --------------------- | ----------- |
 | `cnblock on`          | 开启 CNBlock  |
+| `cnblock boot`        | 按保存的开关恢复地址集合和规则 |
 | `cnblock off`         | 关闭 CNBlock  |
 | `cnblock status`      | 查看状态        |
 | `cnblock port 8443`   | 修改封锁端口      |
@@ -1203,6 +1295,8 @@ CNBlock 1.1.2
 | `/etc/systemd/system/cnblock.service`        | 开机恢复服务        |
 | `/etc/systemd/system/cnblock-update.service` | 更新服务          |
 | `/etc/systemd/system/cnblock-update.timer`   | 自动更新 Timer    |
+| `/etc/init.d/cnblock` | Alpine 开机恢复服务 |
+| `/etc/periodic/daily/cnblock` | Alpine 每日更新任务 |
 
 ---
 
@@ -1353,7 +1447,7 @@ GitHub：
 当前版本：
 
 ```text
-1.1.2
+1.2.0
 ```
 
 CNBlock 是一个轻量级、独立、面向 nftables 的中国大陆 IP 入站端口封锁工具。

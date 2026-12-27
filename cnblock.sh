@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-readonly CNBLOCK_VERSION="1.1.2"
+readonly CNBLOCK_VERSION="1.2.0"
 
 readonly INSTALL_DIR="/opt/cnblock"
 readonly DATA_DIR="${INSTALL_DIR}/data"
@@ -18,6 +18,8 @@ readonly LOCK_FILE="/run/cnblock.lock"
 readonly SYSTEMD_SERVICE="/etc/systemd/system/cnblock.service"
 readonly UPDATE_SERVICE="/etc/systemd/system/cnblock-update.service"
 readonly UPDATE_TIMER="/etc/systemd/system/cnblock-update.timer"
+readonly OPENRC_SERVICE="/etc/init.d/cnblock"
+readonly DAILY_JOB="/etc/periodic/daily/cnblock"
 
 readonly GITHUB_RAW_URL="https://raw.githubusercontent.com/Showell595/cnblock/main/cnblock.sh"
 
@@ -70,7 +72,17 @@ check_dependencies() {
     command_exists nft || die "未找到 nft，请先安装 nftables。"
     command_exists curl || die "未找到 curl。"
     command_exists python3 || die "未找到 python3。"
-    command_exists systemctl || die "未找到 systemctl。"
+    command_exists flock || die "未找到 flock，Alpine 请运行 apk add flock。"
+}
+
+detect_init() {
+    if [[ -d /run/systemd/system ]] && command_exists systemctl; then
+        INIT_SYSTEM=systemd
+    elif [[ -x /sbin/openrc-run ]] && command_exists rc-update && command_exists rc-service; then
+        INIT_SYSTEM=openrc
+    else
+        die "未检测到 systemd 或 OpenRC，无法管理开机服务。"
+    fi
 }
 
 load_config() {
@@ -359,11 +371,8 @@ PY
 validate_elements() {
     local elements_file="$1"
 
-    if ! nft -c -f "${elements_file}" >/tmp/cnblock-nft-check.err 2>&1; then
+    if ! nft -c -f "${elements_file}"; then
         err "生成的 IP Set nftables 语法检查失败。"
-        echo
-        cat /tmp/cnblock-nft-check.err >&2
-        echo
         return 1
     fi
 
@@ -378,7 +387,7 @@ apply_elements() {
 
 generate_rules() {
     local rules_file
-    rules_file="$(mktemp /tmp/cnblock-rules.XXXXXX.nft)"
+    rules_file="$(mktemp /tmp/cnblock-rules.XXXXXX)"
 
     cat > "${rules_file}" <<EOF
 flush chain inet cnblock input
@@ -403,9 +412,8 @@ add rule inet cnblock forward udp dport ${PORT} ip6 saddr @cn_ipv6 counter drop
 EOF
     fi
 
-    if ! nft -c -f "${rules_file}" >/tmp/cnblock-rules-check.err 2>&1; then
+    if ! nft -c -f "${rules_file}"; then
         err "生成的 nftables 规则检查失败。"
-        cat /tmp/cnblock-rules-check.err >&2
         rm -f "${rules_file}"
         return 1
     fi
@@ -437,8 +445,8 @@ update_database() {
     exec 9>"${LOCK_FILE}"
 
     if ! flock -n 9; then
-        warn "已有 CNBlock 更新任务正在运行。"
-        return 0
+        err "无法获得 CNBlock 更新锁。"
+        return 1
     fi
 
     log "开始更新 CNBlock IP 数据..."
@@ -447,9 +455,9 @@ update_database() {
     local elements_tmp
 
     apnic_tmp="$(mktemp "${DATA_DIR}/apnic.XXXXXX")"
-    elements_tmp="$(mktemp "${DATA_DIR}/elements.XXXXXX.nft")"
+    elements_tmp="$(mktemp "${DATA_DIR}/elements.XXXXXX")"
 
-    trap 'rm -f "${apnic_tmp:-}" "${elements_tmp:-}" /tmp/cnblock-nft-check.err' RETURN
+    trap 'rm -f "${apnic_tmp:-}" "${elements_tmp:-}"' RETURN
 
     if ! download_apnic "${apnic_tmp}"; then
         return 1
@@ -495,32 +503,36 @@ update_database() {
     trap - RETURN
 }
 
+restore_sets() {
+    local elements_tmp
+    if [[ -s "${APNIC_CACHE}" ]]; then
+        log "使用本地 APNIC 缓存恢复 IP Set..."
+        elements_tmp="$(mktemp "${DATA_DIR}/boot-elements.XXXXXX")"
+        if generate_elements "${APNIC_CACHE}" "${elements_tmp}" &&
+           validate_elements "${elements_tmp}"; then
+            if ! apply_elements "${elements_tmp}"; then
+                rm -f "${elements_tmp}"
+                err "无法应用本地 IP Set。"
+                return 1
+            fi
+            rm -f "${elements_tmp}"
+            ok "本地 IP Set 已恢复。"
+            return 0
+        fi
+        rm -f "${elements_tmp}"
+    fi
+
+    warn "本地 APNIC 缓存缺失或无效，尝试重新下载。"
+    update_database
+}
+
 boot_restore() {
     load_config
     ensure_dirs
     ensure_structure
 
     if [[ "${ENABLED}" == "1" ]]; then
-
-        if [[ -f "${APNIC_CACHE}" ]]; then
-            log "使用本地 APNIC 缓存恢复 IP Set..."
-
-            local elements_tmp
-            elements_tmp="$(mktemp "${DATA_DIR}/boot-elements.XXXXXX.nft")"
-
-            if generate_elements "${APNIC_CACHE}" "${elements_tmp}" &&
-               validate_elements "${elements_tmp}"; then
-
-                apply_elements "${elements_tmp}"
-                rm -f "${elements_tmp}"
-
-                ok "本地 IP Set 已恢复。"
-            else
-                rm -f "${elements_tmp}"
-                warn "本地 IP Set 恢复失败。"
-            fi
-        fi
-
+        restore_sets
         # 重启以后 counter 本来就已经归零，因此这里重新加载规则没有问题。
         generate_rules
 
@@ -597,13 +609,10 @@ enable_block() {
     ENABLED=1
     save_config
 
+    ensure_dirs
     ensure_structure
-
-    if [[ ! -f "${APNIC_CACHE}" ]]; then
-        update_database || true
-    fi
-
-    reload_rules
+    restore_sets
+    generate_rules
 
     ok "CNBlock 已开启。"
 }
@@ -629,7 +638,7 @@ status() {
     echo "=============================================="
     echo " CNBlock ${CNBLOCK_VERSION}"
     echo "=============================================="
-    echo " 状态       : $([[ "${ENABLED}" == "1" ]] && echo "ON" || echo "OFF")"
+    echo " 配置开关   : $([[ "${ENABLED}" == "1" ]] && echo "ON" || echo "OFF")"
     echo " 封锁端口   : ${PORT}"
     echo " TCP        : $([[ "${BLOCK_TCP}" == "1" ]] && echo "ON" || echo "OFF")"
     echo " UDP        : $([[ "${BLOCK_UDP}" == "1" ]] && echo "ON" || echo "OFF")"
@@ -705,11 +714,57 @@ EOF
 
     systemctl daemon-reload
 
-    systemctl enable cnblock.service >/dev/null 2>&1 || true
-    systemctl enable cnblock-update.timer >/dev/null 2>&1 || true
-    systemctl start cnblock-update.timer >/dev/null 2>&1 || true
+    systemctl enable cnblock.service
+    systemctl restart cnblock.service
+    systemctl enable --now cnblock-update.timer
 
     ok "systemd 服务和自动更新定时器已安装。"
+}
+
+install_openrc() {
+    mkdir -p "$(dirname "${DAILY_JOB}")"
+    cat > "${OPENRC_SERVICE}" <<EOF
+#!/sbin/openrc-run
+description="CNBlock firewall rule restore"
+
+depend() {
+    need localmount
+    use net
+    after nftables
+}
+
+start() {
+    ebegin "Restoring CNBlock rules"
+    ${MANAGER} boot
+    eend "\$?"
+}
+
+# Stopping this one-shot service must not disable filtering or change ENABLED.
+stop() { return 0; }
+EOF
+    cat > "${DAILY_JOB}" <<EOF
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+exec ${MANAGER} update
+EOF
+    chmod 0755 "${OPENRC_SERVICE}" "${DAILY_JOB}"
+    rc-update add cnblock default
+    rc-service cnblock restart
+    ok "已注册 OpenRC 开机服务和每日任务 ${DAILY_JOB}。"
+    if ! rc-service crond status >/dev/null 2>&1; then
+        warn "crond 未运行。如使用 Alpine 默认定时任务，请运行 rc-update add crond default && rc-service crond start。"
+    fi
+}
+
+# BusyBox 的 mktemp 要求模板以 XXXXXX 结尾。用同目录重命名替换运行中的脚本。
+install_manager() {
+    local tmp
+    mkdir -p "$(dirname "${MANAGER}")"
+    tmp="$(mktemp "${MANAGER}.XXXXXX")"
+    if ! cp "$1" "${tmp}" || ! chmod 0755 "${tmp}" || ! mv -f "${tmp}" "${MANAGER}"; then
+        rm -f "${tmp}"
+        die "无法安装管理程序。"
+    fi
 }
 
 resolve_self() {
@@ -725,7 +780,7 @@ resolve_self() {
     fi
 
     local tmp
-    tmp="$(mktemp /tmp/cnblock-self.XXXXXX.sh)"
+    tmp="$(mktemp /tmp/cnblock-self.XXXXXX)"
 
     if ! curl \
         --fail \
@@ -745,6 +800,7 @@ resolve_self() {
 install_cnblock() {
     require_root
     check_dependencies
+    detect_init
     ensure_dirs
 
     local source
@@ -763,7 +819,7 @@ install_cnblock() {
 
     [[ -n "${version}" ]] || die "无法识别 CNBlock 版本。"
 
-    install -m 0755 "${source}" "${MANAGER}"
+    install_manager "${source}"
 
     if [[ "${source}" == /tmp/cnblock-self.* ]]; then
         rm -f "${source}"
@@ -782,26 +838,13 @@ EOF
     fi
 
     write_structure_file
-    install_systemd
+    case "${INIT_SYSTEM}" in
+        systemd) install_systemd ;;
+        openrc) install_openrc ;;
+    esac
 
     ok "管理程序安装到："
     echo "  ${MANAGER}"
-
-    load_config
-    ensure_structure
-
-    if [[ "${ENABLED}" == "1" ]]; then
-        echo
-        log "开始第一次 APNIC IP 数据更新..."
-
-        if ! update_database; then
-            die "第一次 APNIC IP 数据更新失败。"
-        fi
-
-        reload_rules
-    else
-        reload_rules
-    fi
 
     echo
     echo "=============================================="
@@ -831,7 +874,7 @@ self_update() {
     require_root
 
     local tmp
-    tmp="$(mktemp /tmp/cnblock-update.XXXXXX.sh)"
+    tmp="$(mktemp /tmp/cnblock-update.XXXXXX)"
 
     log "下载 CNBlock 最新版本..."
 
@@ -864,30 +907,37 @@ self_update() {
         die "无法读取新版本号。"
     }
 
-    install -m 0755 "${tmp}" "${MANAGER}"
+    install_manager "${tmp}"
     rm -f "${tmp}"
-
-    systemctl daemon-reload
 
     ok "CNBlock 已更新到 ${new_version}。"
 }
 
 uninstall_cnblock() {
     require_root
+    detect_init
 
     echo
     warn "即将删除 CNBlock。"
     echo "只会删除 inet cnblock 表，不会执行 nft flush ruleset。"
     echo
 
-    systemctl disable --now cnblock-update.timer >/dev/null 2>&1 || true
-    systemctl disable --now cnblock.service >/dev/null 2>&1 || true
-
-    rm -f "${SYSTEMD_SERVICE}"
-    rm -f "${UPDATE_SERVICE}"
-    rm -f "${UPDATE_TIMER}"
-
-    systemctl daemon-reload
+    case "${INIT_SYSTEM}" in
+        systemd)
+            systemctl disable --now cnblock-update.timer >/dev/null 2>&1 || true
+            systemctl disable --now cnblock.service >/dev/null 2>&1 || true
+            rm -f "${SYSTEMD_SERVICE}" "${UPDATE_SERVICE}" "${UPDATE_TIMER}"
+            systemctl daemon-reload
+            ;;
+        openrc)
+            rm -f "${DAILY_JOB}"
+            if [[ -f "${OPENRC_SERVICE}" ]]; then
+                rc-service cnblock stop || warn "OpenRC 服务未正常停止。"
+                rc-update del cnblock default
+                rm -f "${OPENRC_SERVICE}"
+            fi
+            ;;
+    esac
 
     if table_exists; then
         nft delete table inet cnblock
@@ -911,6 +961,7 @@ usage() {
 CNBlock ${CNBLOCK_VERSION}
 
 用法：
+  cnblock boot
   cnblock on
   cnblock off
   cnblock status
@@ -935,7 +986,15 @@ main() {
             install_cnblock
             ;;
 
+        boot)
+            require_root
+            check_dependencies
+            boot_restore
+            ;;
+
         on)
+            require_root
+            check_dependencies
             enable_block
             ;;
 
